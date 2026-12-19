@@ -1,0 +1,9 @@
+app/bin/
+app/obj/
+app/NuGet.Config
+downloads/
+nexus-release/
+*.zip
+*.user
+*.suo
+.vs/
