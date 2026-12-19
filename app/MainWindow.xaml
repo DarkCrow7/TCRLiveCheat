@@ -165,7 +165,7 @@
                                     </Grid.ColumnDefinitions>
                                     <StackPanel VerticalAlignment="Center">
                                         <CheckBox x:Name="ChkInstantLaws" Style="{StaticResource SwitchToggle}"
-                                                  Content="Instant Laws (cap active law at 1h)" FontWeight="SemiBold"
+                                                  Content="Instant Laws (cap active law at 1d / 24h)" FontWeight="SemiBold"
                                                   FontSize="12" Click="Toggle_Changed"/>
                                         <TextBlock x:Name="LawStatusText" Text="No active law"
                                                    FontSize="11" Foreground="{StaticResource TextSecondary}" Margin="46,2,0,0"/>

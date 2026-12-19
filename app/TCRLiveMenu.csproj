@@ -8,9 +8,9 @@
     <UseWindowsForms>true</UseWindowsForms>
     <AssemblyName>TCRLiveMenu</AssemblyName>
     <RootNamespace>TCRLiveMenu</RootNamespace>
-    <Version>1.0.1</Version>
-    <AssemblyVersion>1.0.1.0</AssemblyVersion>
-    <FileVersion>1.0.1.0</FileVersion>
+    <Version>1.0.2</Version>
+    <AssemblyVersion>1.0.2.0</AssemblyVersion>
+    <FileVersion>1.0.2.0</FileVersion>
     <Product>TCR Live Cheat Menu</Product>
     <AssemblyTitle>TCR Live Cheat Menu</AssemblyTitle>
     <Description>Live on-the-fly single-player cheat overlay for Total Conflict: Resistance (UE4SS).</Description>

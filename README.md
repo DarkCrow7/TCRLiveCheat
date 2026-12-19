@@ -13,7 +13,7 @@ A lightweight, **live on-the-fly cheat menu & F8 overlay** for **Total Conflict:
 - **Repeatables (Continuous Toggles)**
   - `Off`, `Instant (1h)`, `Cap 6h`, `Cap 24h`, `5x Speed`, and `10x Speed` for **Research**, **Construction**, and **Production**
   - **100% Factory Efficiency** lock for active production lines
-  - **Instant Laws** toggle (caps active player law at 1h)
+  - **Instant Laws** toggle (caps active player law at 1d / 24h so the game's daily tick completes it cleanly)
   - One-click **`Finish ALL Active`** + individual **`Finish`** buttons in the **Active Jobs** tab
   - **Auto-Maintain Minimums**: Political Power ≥ 500, National Cash ≥ 50K, Stability ≥ 100, Authority ≥ 100
 - **Player-Only Unlocks (AI Unaffected)**

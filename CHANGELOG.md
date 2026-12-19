@@ -2,6 +2,16 @@
 
 All notable changes to **TCR Live Cheat Menu (`TCRLiveCheat`)** are documented in this file.
 
+## [1.0.2] - 2026-12-19
+
+### Fixed
+- Fixed Politics / Laws getting stuck at `0 d.` (`1h`): `Instant Laws`, `Finish ALL Active`, and `Finish` now cap `Current Player Law` to **1 day (`24h`)** instead of `1h`, and perform a one-time rescue for any law previously stuck at `1h`.
+- Fixed CI Lua validator to ignore comment lines so both `main` and release tag builds pass green.
+
+### Changed
+- Updated overlay toggle label to `Instant Laws (cap active law at 1d / 24h)`.
+- Added read-only `## Law Internals` diagnostics to `ipc\diagnostics.txt`.
+
 ## [1.0.1] - 2026-12-19
 
 ### Fixed

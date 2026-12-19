@@ -455,6 +455,7 @@ local toggles = {
 
 local ui_state = { visible = false, tab = "repeatables", ts = 0 }
 local prev_timers = {}
+local rescued_stuck_laws = {}
 local baselines = {
     fogOfWar = nil,
     settingsDamageEnemy = nil,
@@ -1186,8 +1187,13 @@ local function apply_toggles(ctx, now)
         local law = get_uprop(ctx.gi, "Current Player Law")
         if law ~= nil then
             local lname, lcnt = read_nc_row(law)
-            if lname ~= "" and lname ~= "None" and lcnt > 1 then
-                write_nc_count(law, 1)
+            if lname ~= "" and lname ~= "None" then
+                if lcnt > 24 then
+                    write_nc_count(law, 24)
+                elseif lcnt == 1 and not rescued_stuck_laws[lname] then
+                    rescued_stuck_laws[lname] = true
+                    write_nc_count(law, 24)
+                end
             end
         end
     end
@@ -1295,8 +1301,8 @@ local function finish_all_active(ctx, kind_filter)
         if law ~= nil then
             local lname, lcnt = read_nc_row(law)
             if lname ~= "" and lname ~= "None" and lcnt > 0 then
-                if lcnt > 1 then
-                    if write_nc_count(law, 1) then count = count + 1 end
+                if lcnt > 24 or lcnt == 1 then
+                    if write_nc_count(law, 24) then count = count + 1 end
                 else
                     already_capped = already_capped + 1
                 end
@@ -1526,6 +1532,52 @@ local function build_diagnostics_text(ctx)
             end
         end
     end
+    out[#out + 1] = "## Law Internals"
+    if ctx.gi and is_valid(ctx.gi) then
+        local law = get_uprop(ctx.gi, "Current Player Law")
+        if law ~= nil then
+            local ln, lc = read_nc_row(law)
+            out[#out + 1] = "  GI.Current Player Law: " .. ln .. " = " .. tostring(lc)
+        else
+            out[#out + 1] = "  GI.Current Player Law: nil"
+        end
+        local glaws = get_uprop(ctx.gi, "PlayerState_Laws")
+        local gvals = {}
+        if glaws then
+            array_foreach(glaws, function(i, elem)
+                if i > 40 then return true end
+                gvals[#gvals + 1] = to_str(elem_get(elem))
+            end)
+        end
+        out[#out + 1] = "  GI.PlayerState_Laws(" .. tostring(arr_len_safe(glaws)) .. "): " .. table.concat(gvals, ", ")
+    end
+    if ctx.ps and is_valid(ctx.ps) then
+        dump_fn_props(ctx.ps, "Add Player Law")
+        dump_fn_props(ctx.ps, "Get Player Laws")
+        local plaws = get_uprop(ctx.ps, "PlayerState_Laws")
+        local pvals = {}
+        if plaws then
+            array_foreach(plaws, function(i, elem)
+                if i > 40 then return true end
+                pvals[#pvals + 1] = to_str(elem_get(elem))
+            end)
+        end
+        out[#out + 1] = "  PS.PlayerState_Laws(" .. tostring(arr_len_safe(plaws)) .. "): " .. table.concat(pvals, ", ")
+    else
+        out[#out + 1] = "  PS: nil/invalid"
+    end
+    local ok_lw, lws = pcall(FindAllOf, "TCR_Widget_Laws_C")
+    if ok_lw and lws and #lws > 0 then
+        local w = lws[1]
+        if is_valid(w) then
+            out[#out + 1] = "  TCR_Widget_Laws_C count=" .. tostring(#lws)
+            dump_fn_props(w, "Check Disable Law")
+            dump_fn_props(w, "Set Law")
+        end
+    else
+        out[#out + 1] = "  TCR_Widget_Laws_C: none found"
+    end
+
     -- Keep diagnostics clean without listing 227 UI element widgets
     return table.concat(out, "\n") .. "\n"
 end
@@ -1602,9 +1654,9 @@ local function execute_command(ctx, cmd)
             return "No active timers found (diagnostics refreshed)."
         end
         if already > 0 then
-            return string.format("Set %d timer(s) to 1h (%d already at <= 1h).", n, already)
+            return string.format("Set %d timer(s) to 1h / 1d (law) (%d already capped).", n, already)
         end
-        return string.format("Set %d active timer(s) to 1 hour.", n)
+        return string.format("Set %d active timer(s) to 1h / 1d (law).", n)
     end
 
     if action == "finish_job" then
@@ -1615,8 +1667,8 @@ local function execute_command(ctx, cmd)
             return "Active research set to 1 hour."
         elseif kind == "law" and ctx.gi then
             local law = get_uprop(ctx.gi, "Current Player Law")
-            if law then write_nc_count(law, 1) end
-            return "Active law set to 1 hour."
+            if law then write_nc_count(law, 24) end
+            return "Active law set to 1 day (24h). Unpause to next day."
         elseif kind == "construction" then
             local ci = find_city_info(ctx, cmd.cityMap)
             if ci and idx > 0 then
