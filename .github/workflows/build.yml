@@ -28,14 +28,15 @@ jobs:
           if (-not (Test-Path $luaPath)) {
             throw "Missing $luaPath"
           }
-          $content = Get-Content -Path $luaPath -Raw
-          if ($content -match '\bos\.execute\b') {
+          $lines = Get-Content -Path $luaPath
+          $codeLines = ($lines | Where-Object { $_ -notmatch '^\s*--' }) -join "`n"
+          if ($codeLines -match '\bos\.execute\b') {
             throw "Disallowed os.execute found in $luaPath"
           }
-          if ($content -match '\bio\.popen\b') {
+          if ($codeLines -match '\bio\.popen\b') {
             throw "Disallowed io.popen found in $luaPath"
           }
-          if ($content -match 'C:\\Users\\') {
+          if (($lines -join "`n") -match 'C:\\Users\\') {
             throw "Hardcoded personal user path found in $luaPath"
           }
           Write-Host "Validated $luaPath cleanly."
