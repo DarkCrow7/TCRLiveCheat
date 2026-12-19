@@ -2,7 +2,9 @@
 
 A lightweight, **live on-the-fly cheat menu & F8 overlay** for **Total Conflict: Resistance** (Global Campaign v86, Unreal Engine 4.27, Windows x64). Edit resources, complete repeatables, bypass research year locks **for your faction only**, and spawn curated **"Best of the Best"** elite loadouts **without saving, exporting, or reloading**.
 
-> **Zero third-party binaries bundled.** This repository contains only plain readable Lua (`mod/scripts/main.lua`) and C# / WPF source (`app/`). Install official **RE-UE4SS** separately from its GitHub releases.
+> **Disclaimer (Single-Player / Unofficial Mod):** This is an unofficial, fan-made modification intended strictly for **single-player / private offline campaigns**. It is not affiliated with or endorsed by the developers of *Total Conflict: Resistance*. Do not use it in multiplayer or where prohibited by a game's terms of service.
+
+> **Zero third-party binaries bundled.** This repository contains only plain readable Lua (`mod/scripts/main.lua`) and C# / WPF source (`app/`). Install official **RE-UE4SS** separately from its GitHub releases. See [SECURITY.md](SECURITY.md) for verification details.
 
 ---
 
@@ -35,7 +37,7 @@ A lightweight, **live on-the-fly cheat menu & F8 overlay** for **Total Conflict:
 - **Zero-Lag Architecture**
   - All JSON encoding/decoding and disk I/O runs off the UE4 GameThread on `LoopAsync`'s background thread
   - Cached live actor references & single-pass `CityCargo` updates (**0ms** GameThread overhead when idle)
-  - Single-file `TCRLiveMenu.exe` with **single-instance `Mutex`**, native **Windows System Tray icon**, Win32 `HWND_TOPMOST` raising over Borderless games, and global crash logging to `ipc\ui_error.log`
+  - Framework-dependent `TCRLiveMenu.exe` (+ `TCRLiveMenu.dll`, `.deps.json`, `.runtimeconfig.json` — no single-file PE overlay to avoid antivirus ML false positives) with **single-instance `Mutex`**, native **Windows System Tray icon**, Win32 `HWND_TOPMOST` raising over Borderless games, and global crash logging to `ipc\ui_error.log`
 
 ---
 
@@ -51,10 +53,11 @@ A lightweight, **live on-the-fly cheat menu & F8 overlay** for **Total Conflict:
 ## Installation (Release Zip / Nexus Mods)
 
 1. Install official **RE-UE4SS** (`dwmapi.dll` + `ue4ss\` folder) into `...\Total Conflict Resistance\TotalConflictResistance\Binaries\Win64\`.
-2. Extract the release zip and copy its `ue4ss\` folder into `...\Binaries\Win64\` (merges into `ue4ss\Mods\TCRLiveCheat\`).
-3. Add `TCRLiveCheat : 1` to `...\Binaries\Win64\ue4ss\Mods\mods.txt` (above `Keybinds : 1`).
-4. Recommended: in `ue4ss\UE4SS-settings.ini`, keep `GuiConsoleEnabled = 0`.
-5. Launch **Total Conflict: Resistance**, load or start a **Global Campaign**, and double-click **`TCRLiveMenu.exe`** (no `.bat` file needed!).
+2. Extract **all** files from the release zip to a folder of your choice (keep `TCRLiveMenu.exe`, `TCRLiveMenu.dll`, `TCRLiveMenu.deps.json`, and `TCRLiveMenu.runtimeconfig.json` together in the same folder — releases are intentionally not bundled as a single-file PE overlay to prevent antivirus ML false positives).
+3. Copy the extracted `ue4ss\` folder into `...\Binaries\Win64\` (merges into `ue4ss\Mods\TCRLiveCheat\`).
+4. Add `TCRLiveCheat : 1` to `...\Binaries\Win64\ue4ss\Mods\mods.txt` (above `Keybinds : 1`).
+5. Recommended: in `ue4ss\UE4SS-settings.ini`, keep `GuiConsoleEnabled = 0`.
+6. Launch **Total Conflict: Resistance**, load or start a **Global Campaign**, and double-click **`TCRLiveMenu.exe`** (no `.bat` file needed!).
    - Press **`F8`** in-game to show/hide the overlay. *(Do **NOT** press `F9` — that is the game's built-in QuickLoad key.)*
    - Closing/hiding to the **System Tray** keeps it alive; double-clicking `TCRLiveMenu.exe` again brings the existing window right back to the front.
 
@@ -65,7 +68,7 @@ A lightweight, **live on-the-fly cheat menu & F8 overlay** for **Total Conflict:
 Requires the **.NET 10 SDK** on Windows:
 
 ```powershell
-dotnet publish app\TCRLiveMenu.csproj -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -o nexus-release
+dotnet publish app\TCRLiveMenu.csproj -c Release -r win-x64 --self-contained false -o nexus-release
 ```
 
 To deploy the Lua mod locally (after installing official RE-UE4SS):
@@ -78,10 +81,13 @@ To deploy the Lua mod locally (after installing official RE-UE4SS):
 
 ## Project Structure
 
+- `.github/workflows/build.yml` — Windows CI build, Lua safety validation, packaging, and SHA-256 checksum summary
 - `mod/scripts/main.lua` — UE4SS Lua live runtime engine (single-pass cargo edits, repeatables, player-only unlocks, off-GameThread IPC)
 - `mod/enabled.txt` — UE4SS mod enable marker
-- `app/` — .NET 10 WPF + WinForms tray overlay (`TCRLiveMenu.exe`)
+- `app/` — .NET 10 WPF + WinForms tray overlay (`TCRLiveMenu.exe` + `TCRLiveMenu.dll`)
 - `tools/deploy.ps1` — Local deployment helper script
+- `CHANGELOG.md` — Release history and changes
+- `SECURITY.md` — Security scope, IPC boundaries, and verification guide
 
 ---
 

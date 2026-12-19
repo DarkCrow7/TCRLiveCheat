@@ -1,0 +1,89 @@
+name: Build Windows Release
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate Lua mod script
+        shell: pwsh
+        run: |
+          $luaPath = "mod/scripts/main.lua"
+          if (-not (Test-Path $luaPath)) {
+            throw "Missing $luaPath"
+          }
+          $content = Get-Content -Path $luaPath -Raw
+          if ($content -match '\bos\.execute\b') {
+            throw "Disallowed os.execute found in $luaPath"
+          }
+          if ($content -match '\bio\.popen\b') {
+            throw "Disallowed io.popen found in $luaPath"
+          }
+          if ($content -match 'C:\\Users\\') {
+            throw "Hardcoded personal user path found in $luaPath"
+          }
+          Write-Host "Validated $luaPath cleanly."
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Build Release (warnings as errors)
+        run: dotnet build app/TCRLiveMenu.csproj -c Release --warnaserror
+
+      - name: Publish framework-dependent Win64 build
+        run: dotnet publish app/TCRLiveMenu.csproj -c Release -r win-x64 --self-contained false -o staging
+
+      - name: Stage mod files and documentation
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "staging/ue4ss/Mods/TCRLiveCheat/Scripts" | Out-Null
+          Copy-Item "README.md" "staging/README.md" -Force
+          Copy-Item "CHANGELOG.md" "staging/CHANGELOG.md" -Force
+          Copy-Item "mod/enabled.txt" "staging/ue4ss/Mods/TCRLiveCheat/enabled.txt" -Force
+          Copy-Item "mod/scripts/main.lua" "staging/ue4ss/Mods/TCRLiveCheat/Scripts/main.lua" -Force
+          Get-ChildItem "staging" -Filter "*.pdb" -Recurse | Remove-Item -Force
+
+      - name: Package zip and compute SHA-256 checksums
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zipPath = Join-Path $PWD "TCRLiveCheat-Nexus.zip"
+          if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
+          [System.IO.Compression.ZipFile]::CreateFromDirectory((Join-Path $PWD "staging"), $zipPath)
+
+          $exeHash = (Get-FileHash "staging/TCRLiveMenu.exe" -Algorithm SHA256).Hash
+          $dllHash = (Get-FileHash "staging/TCRLiveMenu.dll" -Algorithm SHA256).Hash
+          $zipHash = (Get-FileHash $zipPath -Algorithm SHA256).Hash
+
+          "## Release Artifact Checksums (SHA-256)" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          "" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          "| File | SHA-256 |" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          "| --- | --- |" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          "| ``TCRLiveMenu.exe`` | ``$exeHash`` |" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          "| ``TCRLiveMenu.dll`` | ``$dllHash`` |" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          "| ``TCRLiveCheat-Nexus.zip`` | ``$zipHash`` |" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+
+      - name: Upload Nexus release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TCRLiveCheat-Nexus
+          path: TCRLiveCheat-Nexus.zip
+          retention-days: 30
