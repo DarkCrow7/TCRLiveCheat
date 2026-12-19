@@ -2,6 +2,14 @@
 
 All notable changes to **TCR Live Cheat Menu (`TCRLiveCheat`)** are documented in this file.
 
+## [1.0.3] - 2026-12-19
+
+### Fixed
+- **Instant Laws & Child Law Unlocks:** Laws now complete natively via `OW_PlayerState_C:Add Player Law`, sync `PlayerState.PlayerState_Laws` to `GameInstance.PlayerState_Laws` (so laws persist across battles and saves), clear `Current Player Law`, and invoke `TCR_WidgetPoliticHUD_C:Update All Laws()` on the live Politics HUD widget. Verified live (`psLaws=5 giLaws=5 phRefreshed=1`).
+- **Politics Header Sync:** `Auto-Maintain Minimums` (`minPolitic`, `minStability`, `minAuthority`) now calls the game's native `Add * Points` functions so the Politics UI header updates immediately.
+- **Micro-Pauses / Audio Stutters:** Replaced 5s 272-widget `FindAllOf` + `UpdateResearch()`/`Check Disable Law()` rebuilds with cached live (`/Engine/Transient`) dirty-only 30s checks, throttled `minCash` to 10s with early exit, throttled city refresh to 30s and hidden `state.json` heartbeats to 15s, and stopped WPF polling while hidden in the System Tray.
+- **Overlay Close Button (`×`):** Clicking `×` or pressing `Alt+F4` now hides to the System Tray so `F8` keeps working; right-click the tray icon → **Exit** to quit.
+
 ## [1.0.2] - 2026-12-19
 
 ### Fixed

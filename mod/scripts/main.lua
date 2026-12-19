@@ -431,6 +431,15 @@ local function write_nc_count(row, new_val)
     return set_sfield(row, "count", new_val)
 end
 
+local function write_nc_name(row, fname_val)
+    local ok_p, cur = pcall(function() return row[F_NAME] end)
+    if ok_p and cur ~= nil then
+        local ok_w = pcall(function() row[F_NAME] = fname_val end)
+        if ok_w then return true end
+    end
+    return set_sfield(row, "name", fname_val)
+end
+
 -- ============================================================
 -- Persistent Runtime State & Cached Context
 -- ============================================================
@@ -455,7 +464,7 @@ local toggles = {
 
 local ui_state = { visible = false, tab = "repeatables", ts = 0 }
 local prev_timers = {}
-local rescued_stuck_laws = {}
+local completed_law_guard = {}
 local baselines = {
     fogOfWar = nil,
     settingsDamageEnemy = nil,
@@ -468,6 +477,8 @@ local research_widget_baselines = {}
 local law_widget_baselines = {}
 local last_widget_unlock_sync = 0
 local last_law_unlock_sync = 0
+local last_cash_check = 0
+local prev_ui_alive = false
 local console_visible = false
 local last_toggles_raw = ""
 local last_ui_raw = ""
@@ -775,7 +786,7 @@ local function ensure_context(now)
     if core_ok then
         -- Fast path: zero FindFirstOf calls
         if not is_valid(ctx.hud) then ctx.hud = find_live_first("TCR_GlobalMapHUD_C") end
-        if #ctx.cities == 0 or (now - last_city_refresh) >= 10 then
+        if #ctx.cities == 0 or (now - last_city_refresh) >= 30 then
             last_city_refresh = now
             refresh_cities_and_faction(ctx)
         end
@@ -1007,29 +1018,64 @@ end
 -- ============================================================
 -- Continuous Toggle Enforcement
 -- ============================================================
+local function is_live_widget(w)
+    if not is_valid(w) or is_cdo(w) then return false end
+    return safe_fullname(w):find("Transient", 1, true) ~= nil
+end
+
+local last_gi_law_sync_ps_len = -1
+
 local function apply_research_unlock_toggle(ctx, now)
     if toggles.unlockResearchYear then
-        if baselines.researchWidgetsUnlocked and (now - last_widget_unlock_sync) < 5 then
+        if baselines.researchWidgetsUnlocked and (now - last_widget_unlock_sync) < 30 then
             return
         end
         last_widget_unlock_sync = now
-        local ok, widgets = pcall(FindAllOf, "TCR_WidgetResearchElement_C")
-        if ok and widgets then
-            for _, w in ipairs(widgets) do
-                if is_valid(w) and not is_cdo(w) then
-                    local key = safe_fullname(w)
-                    if research_widget_baselines[key] == nil then
-                        research_widget_baselines[key] = {
-                            ref = w,
-                            year = get_uprop(w, "Year"),
-                            blocked = get_uprop(w, "Blocked"),
-                            forceUnlocked = get_uprop(w, "bForceUnlocked"),
-                        }
+
+        local function unlock_research_widget(w, key)
+            if research_widget_baselines[key] == nil then
+                research_widget_baselines[key] = {
+                    ref = w,
+                    year = get_uprop(w, "Year"),
+                    blocked = get_uprop(w, "Blocked"),
+                    forceUnlocked = get_uprop(w, "bForceUnlocked"),
+                }
+            end
+            local yr = to_num(get_uprop(w, "Year"), 0)
+            local blk = get_uprop(w, "Blocked")
+            local fu = get_uprop(w, "bForceUnlocked")
+            if yr ~= 0 or blk == true or fu ~= true then
+                set_uprop(w, "Year", 0)
+                set_uprop(w, "Blocked", false)
+                set_uprop(w, "bForceUnlocked", true)
+                pcall(function() w:UpdateResearch() end)
+            end
+        end
+
+        local used_cache = false
+        if baselines.researchWidgetsUnlocked then
+            local valid_count = 0
+            for key, saved in pairs(research_widget_baselines) do
+                local w = saved.ref
+                if is_live_widget(w) then
+                    valid_count = valid_count + 1
+                    unlock_research_widget(w, key)
+                end
+            end
+            if valid_count > 0 then
+                used_cache = true
+            else
+                research_widget_baselines = {}
+            end
+        end
+
+        if not used_cache then
+            local ok, widgets = pcall(FindAllOf, "TCR_WidgetResearchElement_C")
+            if ok and widgets then
+                for _, w in ipairs(widgets) do
+                    if is_live_widget(w) then
+                        unlock_research_widget(w, safe_fullname(w))
                     end
-                    set_uprop(w, "Year", 0)
-                    set_uprop(w, "Blocked", false)
-                    set_uprop(w, "bForceUnlocked", true)
-                    pcall(function() w:UpdateResearch() end)
                 end
             end
         end
@@ -1051,23 +1097,48 @@ end
 
 local function apply_law_unlock_toggle(ctx, now)
     if toggles.unlockWarLaws then
-        if baselines.lawWidgetsUnlocked and (now - last_law_unlock_sync) < 5 then
+        if baselines.lawWidgetsUnlocked and (now - last_law_unlock_sync) < 30 then
             return
         end
         last_law_unlock_sync = now
-        local ok, widgets = pcall(FindAllOf, "TCR_Widget_Laws_C")
-        if ok and widgets then
-            for _, w in ipairs(widgets) do
-                if is_valid(w) and not is_cdo(w) then
-                    local key = safe_fullname(w)
-                    if law_widget_baselines[key] == nil then
-                        law_widget_baselines[key] = {
-                            ref = w,
-                            isWarOnly = get_uprop(w, "Is War Only"),
-                        }
+
+        local function unlock_law_widget(w, key)
+            if law_widget_baselines[key] == nil then
+                law_widget_baselines[key] = {
+                    ref = w,
+                    isWarOnly = get_uprop(w, "Is War Only"),
+                }
+            end
+            if get_uprop(w, "Is War Only") == true then
+                set_uprop(w, "Is War Only", false)
+                pcall(function() w["Check Disable Law"](w) end)
+            end
+        end
+
+        local used_cache = false
+        if baselines.lawWidgetsUnlocked then
+            local valid_count = 0
+            for key, saved in pairs(law_widget_baselines) do
+                local w = saved.ref
+                if is_live_widget(w) then
+                    valid_count = valid_count + 1
+                    unlock_law_widget(w, key)
+                end
+            end
+            if valid_count > 0 then
+                used_cache = true
+            else
+                law_widget_baselines = {}
+            end
+        end
+
+        if not used_cache then
+            local ok, widgets = pcall(FindAllOf, "TCR_Widget_Laws_C")
+            if ok and widgets then
+                for _, w in ipairs(widgets) do
+                    if is_live_widget(w) then
+                        unlock_law_widget(w, safe_fullname(w))
                     end
-                    set_uprop(w, "Is War Only", false)
-                    pcall(function() w["Check Disable Law"](w) end)
                 end
             end
         end
@@ -1083,6 +1154,144 @@ local function apply_law_unlock_toggle(ctx, now)
         law_widget_baselines = {}
         baselines.lawWidgetsUnlocked = false
     end
+end
+
+local function player_has_law(ctx, law_name)
+    local want = string.lower(tostring(law_name or ""))
+    if want == "" or want == "none" then return false end
+    local function check_arr(arr)
+        if not arr then return false end
+        local found = false
+        array_foreach(arr, function(_, elem)
+            if string.lower(to_str(elem_get(elem))) == want then
+                found = true
+                return true
+            end
+        end)
+        return found
+    end
+    if ctx.ps and is_valid(ctx.ps) and check_arr(get_uprop(ctx.ps, "PlayerState_Laws")) then
+        return true
+    end
+    if ctx.gi and is_valid(ctx.gi) and check_arr(get_uprop(ctx.gi, "PlayerState_Laws")) then
+        return true
+    end
+    return false
+end
+
+local function sync_laws_to_gi(ctx)
+    if not ctx.gi or not is_valid(ctx.gi) or not ctx.ps or not is_valid(ctx.ps) then
+        return 0, 0
+    end
+    local gi_arr = get_uprop(ctx.gi, "PlayerState_Laws")
+    local ps_arr = get_uprop(ctx.ps, "PlayerState_Laws")
+    local ps_len = ps_arr and get_array_len(ps_arr) or 0
+    local gi_len = gi_arr and get_array_len(gi_arr) or 0
+
+    local seen = {}
+    local merged = {}
+    local function collect(arr)
+        if not arr then return end
+        array_foreach(arr, function(_, elem)
+            local nm = to_str(elem_get(elem))
+            local nl = string.lower(nm)
+            if nm ~= "" and nl ~= "none" and not seen[nl] then
+                seen[nl] = true
+                merged[#merged + 1] = make_fname(nm)
+            end
+        end)
+    end
+    collect(gi_arr)
+    collect(ps_arr)
+
+    if gi_len < #merged then
+        pcall(function() ctx.gi.PlayerState_Laws = merged end)
+        gi_arr = get_uprop(ctx.gi, "PlayerState_Laws")
+        gi_len = gi_arr and get_array_len(gi_arr) or 0
+        if gi_len < #merged and ps_arr then
+            pcall(function() ctx.gi.PlayerState_Laws = ps_arr end)
+            gi_arr = get_uprop(ctx.gi, "PlayerState_Laws")
+            gi_len = gi_arr and get_array_len(gi_arr) or 0
+        end
+    end
+    return ps_len, gi_len
+end
+
+local function refresh_politic_hud()
+    local ph_cnt = 0
+    local ok_ph, phs = pcall(FindAllOf, "TCR_WidgetPoliticHUD_C")
+    if ok_ph and phs then
+        for _, ph in ipairs(phs) do
+            if is_live_widget(ph) then
+                if pcall(function() ph["Update All Laws"](ph) end) then
+                    ph_cnt = ph_cnt + 1
+                end
+            end
+        end
+    end
+    local refreshed_cache = false
+    for _, saved in pairs(law_widget_baselines) do
+        local w = saved.ref
+        if is_live_widget(w) then
+            refreshed_cache = true
+            pcall(function() w["Check Disable Law"](w) end)
+        end
+    end
+    if not refreshed_cache then
+        local ok_lw, lws = pcall(FindAllOf, "TCR_Widget_Laws_C")
+        if ok_lw and lws then
+            for _, w in ipairs(lws) do
+                if is_live_widget(w) then
+                    pcall(function() w["Check Disable Law"](w) end)
+                end
+            end
+        end
+    end
+    return ph_cnt
+end
+
+local function complete_active_law(ctx)
+    if not ctx.gi or not is_valid(ctx.gi) or not ctx.ps or not is_valid(ctx.ps) then
+        return false, "GameInstance/PlayerState unavailable."
+    end
+    local law = get_uprop(ctx.gi, "Current Player Law")
+    if law == nil then
+        return false, "No active law."
+    end
+    local lname, lcnt = read_nc_row(law)
+    if lname == "" or lname == "None" then
+        return false, "No active law."
+    end
+
+    local already = player_has_law(ctx, lname)
+    local call_ok = false
+    if not already and not completed_law_guard[lname] then
+        completed_law_guard[lname] = true
+        call_ok = pcall(function()
+            ctx.ps["Add Player Law"](ctx.ps, make_fname(lname))
+        end)
+    end
+
+    local ps_len, gi_len = sync_laws_to_gi(ctx)
+    last_gi_law_sync_ps_len = ps_len
+
+    law = get_uprop(ctx.gi, "Current Player Law")
+    if law ~= nil then
+        local after_n = read_nc_row(law)
+        if after_n ~= "" and after_n ~= "None" then
+            write_nc_name(law, make_fname("None"))
+            write_nc_count(law, 0)
+        end
+    end
+
+    local ph_cnt = refresh_politic_hud()
+    refresh_hud(ctx)
+    local an, ac = "", 0
+    law = get_uprop(ctx.gi, "Current Player Law")
+    if law ~= nil then an, ac = read_nc_row(law) end
+    enqueue_log(string.format("Law complete [%s]: prev_h=%s call_ok=%s psLaws=%d giLaws=%d phRefreshed=%d cur=%s/%s",
+        lname, tostring(lcnt), tostring(call_ok), ps_len, gi_len, ph_cnt, tostring(an), tostring(ac)))
+    return true, "Completed law: " .. lname
 end
 
 local function apply_toggles(ctx, now)
@@ -1121,6 +1330,8 @@ local function apply_toggles(ctx, now)
     if not ctx.in_global_map then
         research_widget_baselines = {}
         law_widget_baselines = {}
+        completed_law_guard = {}
+        last_gi_law_sync_ps_len = -1
         baselines.researchWidgetsUnlocked = false
         baselines.lawWidgetsUnlocked = false
         return
@@ -1133,31 +1344,45 @@ local function apply_toggles(ctx, now)
         if toggles.minPolitic then
             local cur = to_num(get_uprop(ctx.ps, "PlayerState_PoliticPoints"), 0)
             if cur < 500 then
-                set_uprop(ctx.ps, "PlayerState_PoliticPoints", 500)
-                set_uprop(ctx.gi, "PlayerState_PoliticPoints", 500)
+                local diff = 500 - cur
+                local ok = pcall(function() ctx.ps["Add Politic Points"](ctx.ps, diff) end)
+                if not ok then
+                    set_uprop(ctx.ps, "PlayerState_PoliticPoints", 500)
+                    set_uprop(ctx.gi, "PlayerState_PoliticPoints", 500)
+                end
             end
         end
         if toggles.minStability then
             local cur = to_num(get_uprop(ctx.ps, "PlayerState_StabilityPoints"), 0)
             if cur < 100 then
-                set_uprop(ctx.ps, "PlayerState_StabilityPoints", 100)
-                set_uprop(ctx.gi, "PlayerState_StabilityPoints", 100)
+                local diff = 100 - cur
+                local ok = pcall(function() ctx.ps["Add Stability Points"](ctx.ps, diff) end)
+                if not ok then
+                    set_uprop(ctx.ps, "PlayerState_StabilityPoints", 100)
+                    set_uprop(ctx.gi, "PlayerState_StabilityPoints", 100)
+                end
             end
         end
         if toggles.minAuthority then
             local cur = to_num(get_uprop(ctx.ps, "PlayerState_AuthorityPoints"), 0)
             if cur < 100 then
-                set_uprop(ctx.ps, "PlayerState_AuthorityPoints", 100)
-                set_uprop(ctx.gi, "PlayerState_AuthorityPoints", 100)
+                local diff = 100 - cur
+                local ok = pcall(function() ctx.ps["Add Authority Points"](ctx.ps, diff) end)
+                if not ok then
+                    set_uprop(ctx.ps, "PlayerState_AuthorityPoints", 100)
+                    set_uprop(ctx.gi, "PlayerState_AuthorityPoints", 100)
+                end
             end
         end
     end
 
-    if toggles.minCash and #ctx.cities > 0 then
+    if toggles.minCash and #ctx.cities > 0 and (now - last_cash_check) >= 10 then
+        last_cash_check = now
         local total_cash = 0
         for _, ci in ipairs(ctx.cities) do
             if is_valid(ci.actor) then
                 total_cash = total_cash + city_get_cargo_count(ci.actor, "Resource_Dollars")
+                if total_cash >= 50000 then break end
             end
         end
         if total_cash < 50000 then
@@ -1186,14 +1411,21 @@ local function apply_toggles(ctx, now)
     if toggles.instantLaws then
         local law = get_uprop(ctx.gi, "Current Player Law")
         if law ~= nil then
-            local lname, lcnt = read_nc_row(law)
+            local lname = read_nc_row(law)
             if lname ~= "" and lname ~= "None" then
-                if lcnt > 24 then
-                    write_nc_count(law, 24)
-                elseif lcnt == 1 and not rescued_stuck_laws[lname] then
-                    rescued_stuck_laws[lname] = true
-                    write_nc_count(law, 24)
-                end
+                complete_active_law(ctx)
+            end
+        end
+        if ctx.ps and is_valid(ctx.ps) then
+            local ps_arr = get_uprop(ctx.ps, "PlayerState_Laws")
+            local gi_arr = get_uprop(ctx.gi, "PlayerState_Laws")
+            local ps_len = ps_arr and get_array_len(ps_arr) or 0
+            local gi_len = gi_arr and get_array_len(gi_arr) or 0
+            if ps_len > gi_len and ps_len ~= last_gi_law_sync_ps_len then
+                last_gi_law_sync_ps_len = ps_len
+                local new_ps, new_gi = sync_laws_to_gi(ctx)
+                local ph_cnt = refresh_politic_hud()
+                enqueue_log(string.format("Law sync: psLaws=%d giLaws=%d phRefreshed=%d", new_ps, new_gi, ph_cnt))
             end
         end
     end
@@ -1297,17 +1529,8 @@ local function finish_all_active(ctx, kind_filter)
         end
     end
     if (not kind_filter or kind_filter == "law") and ctx.gi then
-        local law = get_uprop(ctx.gi, "Current Player Law")
-        if law ~= nil then
-            local lname, lcnt = read_nc_row(law)
-            if lname ~= "" and lname ~= "None" and lcnt > 0 then
-                if lcnt > 24 or lcnt == 1 then
-                    if write_nc_count(law, 24) then count = count + 1 end
-                else
-                    already_capped = already_capped + 1
-                end
-            end
-        end
+        local ok_law = complete_active_law(ctx)
+        if ok_law then count = count + 1 end
     end
     for _, ci in ipairs(ctx.cities) do
         local c = ci.actor
@@ -1533,6 +1756,49 @@ local function build_diagnostics_text(ctx)
         end
     end
     out[#out + 1] = "## Law Internals"
+    local function scan_law_members(label, obj)
+        if not obj or not is_valid(obj) then
+            out[#out + 1] = "  [" .. label .. "] nil/invalid"
+            return
+        end
+        local ok_cls, cls = pcall(function() return obj:GetClass() end)
+        if not ok_cls or not cls or not is_valid(cls) then return end
+        local props_found, funcs_found = {}, {}
+        local seen_p, seen_f = {}, {}
+        local cur, d = cls, 0
+        while cur and d < 4 do
+            pcall(function()
+                cur:ForEachProperty(function(p)
+                    local pn = safe_name(p)
+                    local pl = string.lower(pn)
+                    if (pl:find("law", 1, true) or pl:find("politic", 1, true)) and not seen_p[pn] then
+                        seen_p[pn] = true
+                        local pt = ""
+                        pcall(function() pt = safe_name(p:GetClass()) end)
+                        props_found[#props_found + 1] = pn .. " [" .. pt .. "]"
+                    end
+                end)
+            end)
+            pcall(function()
+                cur:ForEachFunction(function(fn)
+                    local fnn = safe_name(fn)
+                    local fl = string.lower(fnn)
+                    if (fl:find("law", 1, true) or fl:find("politic", 1, true)) and not seen_f[fnn] then
+                        seen_f[fnn] = true
+                        funcs_found[#funcs_found + 1] = fnn
+                    end
+                end)
+            end)
+            local okn, nxt = pcall(function() return cur:GetSuperStruct() end)
+            if not okn or not nxt or not is_valid(nxt) then break end
+            cur = nxt; d = d + 1
+        end
+        out[#out + 1] = "  [" .. label .. "] props: " .. (#props_found > 0 and table.concat(props_found, ", ") or "(none)")
+        for _, fnn in ipairs(funcs_found) do
+            dump_fn_props(obj, fnn)
+        end
+    end
+
     if ctx.gi and is_valid(ctx.gi) then
         local law = get_uprop(ctx.gi, "Current Player Law")
         if law ~= nil then
@@ -1549,11 +1815,11 @@ local function build_diagnostics_text(ctx)
                 gvals[#gvals + 1] = to_str(elem_get(elem))
             end)
         end
-        out[#out + 1] = "  GI.PlayerState_Laws(" .. tostring(arr_len_safe(glaws)) .. "): " .. table.concat(gvals, ", ")
+        local ok_ga, ga = pcall(function() return glaws and glaws.Add or nil end)
+        local ok_gp, gp = pcall(function() return glaws and glaws.Push or nil end)
+        out[#out + 1] = "  GI.PlayerState_Laws(" .. tostring(arr_len_safe(glaws)) .. ") Add=" .. type(ok_ga and ga or nil) .. " Push=" .. type(ok_gp and gp or nil) .. ": " .. table.concat(gvals, ", ")
     end
     if ctx.ps and is_valid(ctx.ps) then
-        dump_fn_props(ctx.ps, "Add Player Law")
-        dump_fn_props(ctx.ps, "Get Player Laws")
         local plaws = get_uprop(ctx.ps, "PlayerState_Laws")
         local pvals = {}
         if plaws then
@@ -1566,14 +1832,62 @@ local function build_diagnostics_text(ctx)
     else
         out[#out + 1] = "  PS: nil/invalid"
     end
+
+    scan_law_members("GI", ctx.gi)
+    scan_law_members("GS", ctx.gs)
+    scan_law_members("PS", ctx.ps)
+    scan_law_members("PC", ctx.pc)
+    scan_law_members("HUD", ctx.hud)
+    scan_law_members("PoliticHUD", find_live_first("TCR_WidgetPoliticHUD_C"))
+    scan_law_members("ConsoleMgr", find_live_first("AC_ConsoleCommandManager_C"))
+
     local ok_lw, lws = pcall(FindAllOf, "TCR_Widget_Laws_C")
     if ok_lw and lws and #lws > 0 then
-        local w = lws[1]
-        if is_valid(w) then
-            out[#out + 1] = "  TCR_Widget_Laws_C count=" .. tostring(#lws)
-            dump_fn_props(w, "Check Disable Law")
-            dump_fn_props(w, "Set Law")
+        out[#out + 1] = "  TCR_Widget_Laws_C count=" .. tostring(#lws)
+        local shown = 0
+        for _, w in ipairs(lws) do
+            if is_valid(w) and not is_cdo(w) then
+                local ln = to_str(get_uprop(w, "Law Name"))
+                local needs = get_uprop(w, "Needs Laws")
+                local nvals = {}
+                local match_need = false
+                if needs then
+                    array_foreach(needs, function(_, elem)
+                        local nv = to_str(elem_get(elem))
+                        nvals[#nvals + 1] = nv
+                        local nl = string.lower(nv)
+                        if nl == "workers_law_01" or nl == "strategyarmylaw_01" then
+                            match_need = true
+                        end
+                    end)
+                end
+                local ll = string.lower(ln)
+                if (ll == "workers_law_01" or ll == "strategyarmylaw_01" or match_need) and shown < 8 then
+                    shown = shown + 1
+                    local war = to_str(get_uprop(w, "Is War Only"))
+                    local img_c = get_uprop(w, "Image_Complete")
+                    local img_d = get_uprop(w, "Image_Disabled")
+                    local btn = get_uprop(w, "ButtonResearch")
+                    local vc, vd, ben = "nil", "nil", "nil"
+                    if img_c and is_valid(img_c) then
+                        local okv, v = pcall(function() return img_c:GetVisibility() end)
+                        if okv then vc = to_str(v) end
+                    end
+                    if img_d and is_valid(img_d) then
+                        local okv, v = pcall(function() return img_d:GetVisibility() end)
+                        if okv then vd = to_str(v) end
+                    end
+                    if btn and is_valid(btn) then
+                        local okb, b = pcall(function() return btn:GetIsEnabled() end)
+                        if okb then ben = to_str(b) end
+                    end
+                    out[#out + 1] = string.format("    W[%s] war=%s needs=[%s] imgCompleteVis=%s imgDisabledVis=%s btnEnabled=%s outer=%s",
+                        ln, war, table.concat(nvals, ","), vc, vd, ben, safe_fullname(w))
+                end
+            end
         end
+        dump_fn_props(lws[1], "Check Disable Law")
+        dump_fn_props(lws[1], "Set Law")
     else
         out[#out + 1] = "  TCR_Widget_Laws_C: none found"
     end
@@ -1666,9 +1980,8 @@ local function execute_command(ctx, cmd)
             write_active_research_time(ctx, 1.0)
             return "Active research set to 1 hour."
         elseif kind == "law" and ctx.gi then
-            local law = get_uprop(ctx.gi, "Current Player Law")
-            if law then write_nc_count(law, 24) end
-            return "Active law set to 1 day (24h). Unpause to next day."
+            local _, msg = complete_active_law(ctx)
+            return msg
         elseif kind == "construction" then
             local ci = find_city_info(ctx, cmd.cityMap)
             if ci and idx > 0 then
@@ -2182,10 +2495,13 @@ LoopAsync(400, function()
     local now = os.time()
 
     local ui_alive = ui_state.visible and (now - ui_state.ts) <= 6
-    local need_toggles = has_any_active_toggle() and (now - last_timer_tick) >= 1.5
+    local ui_just_opened = ui_alive and not prev_ui_alive
+    prev_ui_alive = ui_alive
+    local need_toggles = has_any_active_toggle() and (now - last_timer_tick) >= 2.5
     local need_state = (cmd ~= nil)
+        or ui_just_opened
         or (ui_alive and (now - last_state_write) >= 1.5)
-        or ((now - last_state_write) >= 4)
+        or ((now - last_state_write) >= 15)
 
     -- Zero GameThread overhead when idle!
     if cmd == nil and not need_toggles and not need_state then

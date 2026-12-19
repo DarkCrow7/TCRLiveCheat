@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
@@ -27,6 +28,7 @@ public partial class MainWindow : Window
     private ToggleConfig _toggles;
     private LiveState? _state;
     private bool _suppressUiEvents;
+    private bool _allowRealClose;
     private string _selectedItemId = "";
     private string _lastCitiesSignature = "";
     private string _lastToast = "";
@@ -100,12 +102,14 @@ public partial class MainWindow : Window
         _ipc.SaveToggles(_toggles);
 
         Loaded += MainWindow_Loaded;
+        Closing += MainWindow_Closing;
         Closed += MainWindow_Closed;
 
         _pollTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(750) };
         _pollTimer.Tick += (_, _) => PollLiveState();
         _pollTimer.Start();
         SendHeartbeat(true);
+        PollLiveState();
     }
 
     private void MainWindow_Loaded(object sender, RoutedEventArgs e)
@@ -123,7 +127,11 @@ public partial class MainWindow : Window
         var menu = new WinForms.ContextMenuStrip();
         menu.Items.Add("Show / Hide (F8)", null, (_, _) => Dispatcher.Invoke(ToggleOverlay));
         menu.Items.Add(new WinForms.ToolStripSeparator());
-        menu.Items.Add("Exit", null, (_, _) => Dispatcher.Invoke(Close));
+        menu.Items.Add("Exit", null, (_, _) => Dispatcher.Invoke(() =>
+        {
+            _allowRealClose = true;
+            Close();
+        }));
 
         _trayIcon = new WinForms.NotifyIcon
         {
@@ -138,6 +146,15 @@ public partial class MainWindow : Window
                 Dispatcher.Invoke(ShowAndRaise);
         };
         _trayIcon.DoubleClick += (_, _) => Dispatcher.Invoke(ShowAndRaise);
+    }
+
+    private void MainWindow_Closing(object? sender, CancelEventArgs e)
+    {
+        if (!_allowRealClose)
+        {
+            e.Cancel = true;
+            HideToTray();
+        }
     }
 
     private void MainWindow_Closed(object? sender, EventArgs e)
@@ -181,6 +198,7 @@ public partial class MainWindow : Window
         RaiseWindowTopmost();
         Activate();
         SendHeartbeat(true);
+        PollLiveState();
     }
 
     private string GetActiveTabName()
@@ -197,12 +215,18 @@ public partial class MainWindow : Window
         _ipc.WriteUiHeartbeat(visible, GetActiveTabName());
     }
 
+    private void HideToTray()
+    {
+        Hide();
+        ShowInTaskbar = false;
+        SendHeartbeat(false);
+    }
+
     private void ToggleOverlay()
     {
         if (Visibility == Visibility.Visible)
         {
-            Hide();
-            SendHeartbeat(false);
+            HideToTray();
         }
         else
         {
@@ -222,12 +246,8 @@ public partial class MainWindow : Window
         PinBtn.Content = Topmost ? "Pinned" : "Unpinned";
     }
 
-    private void HideBtn_Click(object sender, RoutedEventArgs e)
-    {
-        Hide();
-        SendHeartbeat(false);
-    }
-    private void CloseBtn_Click(object sender, RoutedEventArgs e) => Close();
+    private void HideBtn_Click(object sender, RoutedEventArgs e) => HideToTray();
+    private void CloseBtn_Click(object sender, RoutedEventArgs e) => HideToTray();
 
     private void Tab_Checked(object sender, RoutedEventArgs e)
     {
@@ -243,7 +263,10 @@ public partial class MainWindow : Window
 
     private void PollLiveState()
     {
-        if (Visibility == Visibility.Visible && (DateTime.UtcNow - _lastHeartbeat).TotalSeconds >= 2.0)
+        if (Visibility != Visibility.Visible)
+            return;
+
+        if ((DateTime.UtcNow - _lastHeartbeat).TotalSeconds >= 2.0)
             SendHeartbeat(true);
 
         var (state, fresh) = _ipc.ReadState();

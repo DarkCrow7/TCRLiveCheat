@@ -42,7 +42,9 @@
                         <Button Content="Hide" Style="{StaticResource HeaderBtn}"
                                 Margin="0,0,6,0" Click="HideBtn_Click"/>
                         <Button Content="✕" Style="{StaticResource HeaderBtn}"
-                                Foreground="#F87171" Click="CloseBtn_Click"/>
+                                Foreground="#F87171"
+                                ToolTip="Hide to System Tray (F8 to reopen; right-click tray icon to Exit)"
+                                Click="CloseBtn_Click"/>
                     </StackPanel>
                 </Grid>
             </Border>
@@ -165,7 +167,7 @@
                                     </Grid.ColumnDefinitions>
                                     <StackPanel VerticalAlignment="Center">
                                         <CheckBox x:Name="ChkInstantLaws" Style="{StaticResource SwitchToggle}"
-                                                  Content="Instant Laws (cap active law at 1d / 24h)" FontWeight="SemiBold"
+                                                  Content="Instant Laws (complete active law immediately)" FontWeight="SemiBold"
                                                   FontSize="12" Click="Toggle_Changed"/>
                                         <TextBlock x:Name="LawStatusText" Text="No active law"
                                                    FontSize="11" Foreground="{StaticResource TextSecondary}" Margin="46,2,0,0"/>
