@@ -31,7 +31,7 @@ A lightweight, **live on-the-fly cheat menu & F8 overlay** for **Total Conflict:
   - Follows your chosen **Scope** dropdown (`Capital City ★`, `All (Distribute)`, `Each Owned City`, or single town)
 - **Cities, Army & Combat**
   - **Zero Hunger**, **Max Happiness (100)**, **+1,000 Population**, **+500 Reservists**
-  - **Army Resupply** (`Supply Player Army` across active player battalions)
+  - **Army Resupply & Fast Troop Replenish (Player Only)** — **`Replenish Armies & Garrisons Now`** (multi-pass burst across owned cities & battalions + `Supply Player Army`) and **`Fast Troop Replenish & Heal (Player Only)`** toggle (auto-scaled 20× per-general Logistic/Fortitude speed + continuous field/garrison reinforcement ticks, AI unaffected)
   - Live combat percentage toggles (originals restored when toggled off): **God Mode (0% Enemy Damage)**, **500% Player & Squad Damage**, **15% Weak Enemy Damage**
   - **Disable Fog of War** toggle + built-in Developer Console toggle & command runner
 - **Zero-Lag Architecture**
@@ -86,6 +86,7 @@ To deploy the Lua mod locally (after installing official RE-UE4SS):
 - `mod/enabled.txt` — UE4SS mod enable marker
 - `app/` — .NET 10 WPF + WinForms tray overlay (`TCRLiveMenu.exe` + `TCRLiveMenu.dll`)
 - `tools/deploy.ps1` — Local deployment helper script
+- `docs/UE4_MODDING_NOTES.md` — Verified UE 4.27.2 classes, `UFunction` signatures, GUID struct fields, formulas, and zero-lag UE4SS patterns for *Total Conflict: Resistance* (v86)
 - `CHANGELOG.md` — Release history and changes
 - `SECURITY.md` — Security scope, IPC boundaries, and verification guide
 

@@ -439,15 +439,26 @@
 
                         <!-- Army -->
                         <Border Style="{StaticResource Card}">
-                            <Grid>
-                                <StackPanel VerticalAlignment="Center">
-                                    <TextBlock Text="Army Resupply" FontWeight="SemiBold" FontSize="12.5"/>
-                                    <TextBlock Text="Calls the game's Supply Player Army helper if exposed."
-                                               FontSize="10.5" Foreground="{StaticResource TextSecondary}"/>
-                                </StackPanel>
-                                <Button HorizontalAlignment="Right" Content="Resupply Armies" Style="{StaticResource SubtleBtn}"
-                                        Click="ResupplyBtn_Click"/>
-                            </Grid>
+                            <StackPanel>
+                                <Grid>
+                                    <StackPanel VerticalAlignment="Center">
+                                        <TextBlock Text="Army Resupply &amp; Replenish (Player Only)" FontWeight="SemiBold" FontSize="12.5"/>
+                                        <TextBlock Text="Resupply gear and pull reinforcements into player battalions &amp; garrisons."
+                                                   FontSize="10.5" Foreground="{StaticResource TextSecondary}"/>
+                                    </StackPanel>
+                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                        <Button Content="Replenish Armies &amp; Garrisons Now" Style="{StaticResource PrimaryBtn}"
+                                                Margin="0,0,6,0" Click="ReplenishArmies_Click"/>
+                                        <Button Content="Resupply Armies" Style="{StaticResource SubtleBtn}"
+                                                Click="ResupplyBtn_Click"/>
+                                    </StackPanel>
+                                </Grid>
+                                <CheckBox x:Name="ChkFastReplenish" Style="{StaticResource SwitchToggle}"
+                                          Content="Fast Troop Replenish &amp; Heal (Player Only)"
+                                          Margin="0,10,0,0"
+                                          ToolTip="Accelerates reinforcement speed, wound recovery, and convoy delay for your battalions and owned garrisons only (AI unaffected)."
+                                          Checked="Toggle_Changed" Unchecked="Toggle_Changed"/>
+                            </StackPanel>
                         </Border>
 
                         <!-- Live Combat Difficulty Toggles -->

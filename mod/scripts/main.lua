@@ -78,6 +78,7 @@ local F_FACTIONS    = "Factions_11_61A480394765F499A91A3AB4547E8CEF"
 local F_FACTIONNAME = "Factionname_3_B7F091B94D2855CB91D73A9FFCEEF89A"
 local F_RES_CUR     = "ResearcheCurrent_35_2339AD63412180A13FE4CDA29660A84A"
 local F_RES_TIME    = "ResearcheCurrentTime_36_43E4D6A24E5962D3433A3F819005479D"
+local F_RESEARCHES_COMPLETE = "ResearchesComplete_16_84DAB8E446969EB168BA89A5B7ECB7F6"
 
 local uds_candidates_by_logical = {
     ["name"] = {
@@ -98,7 +99,7 @@ local uds_candidates_by_logical = {
     ["capitalmapname"] = { "CapitalMapName_40_63ED3DFB4A381D635D8A6DBFAD66747C" },
     ["researchecurrent"] = { F_RES_CUR },
     ["researchecurrenttime"] = { F_RES_TIME },
-    ["researchescomplete"] = { "ResearchesComplete_16_84DAB8E446969EB168BA89A5B7ECB7F6" },
+    ["researchescomplete"] = { F_RESEARCHES_COMPLETE },
     ["cargoitems"] = {
         "CargoItems_37_F3EABE6F457FD8612E0EAC991784669E",
         "CargoItems_26_C6ACA1DA4DD9BD73D1DD9EA3B1415BBA",
@@ -460,6 +461,7 @@ local toggles = {
     weakEnemies = false,
     unlockResearchYear = false,
     unlockWarLaws = false,
+    fastReplenish = false,
 }
 
 local ui_state = { visible = false, tab = "repeatables", ts = 0 }
@@ -475,8 +477,10 @@ local baselines = {
 }
 local research_widget_baselines = {}
 local law_widget_baselines = {}
+local battalion_baselines = {}
 local last_widget_unlock_sync = 0
 local last_law_unlock_sync = 0
+local last_garrison_replenish = 0
 local last_cash_check = 0
 local prev_ui_alive = false
 local console_visible = false
@@ -850,12 +854,14 @@ local function has_any_active_toggle()
         or toggles.weakEnemies
         or toggles.unlockResearchYear
         or toggles.unlockWarLaws
+        or toggles.fastReplenish
         or baselines.fogOfWar ~= nil
         or baselines.settingsDamageEnemy ~= nil
         or baselines.settingsDamagePlayer ~= nil
         or baselines.prodEffGlobal ~= nil
         or baselines.researchWidgetsUnlocked
         or baselines.lawWidgetsUnlocked
+        or next(battalion_baselines) ~= nil
 end
 
 -- ============================================================
@@ -1294,6 +1300,147 @@ local function complete_active_law(ctx)
     return true, "Completed law: " .. lname
 end
 
+local function sum_battalion_soldiers(ctx)
+    local cur_total, max_total, batt_count, need_count = 0, 0, 0, 0
+    if not ctx.pc or not is_valid(ctx.pc) then return 0, 0, 0, 0 end
+    local batts = get_uprop(ctx.pc, "PlayerBattalions")
+    if not batts then return 0, 0, 0, 0 end
+    array_foreach(batts, function(_, elem)
+        local batt = elem_get(elem)
+        if batt and is_valid(batt) and not is_cdo(batt) then
+            batt_count = batt_count + 1
+            local cur = to_num(get_uprop(batt, "SoldiersCurrentCount"), 0)
+            local mx = to_num(get_uprop(batt, "SoldiersMaxCount"), 0)
+            cur_total = cur_total + cur
+            max_total = max_total + mx
+            if cur < mx then need_count = need_count + 1 end
+        end
+    end)
+    return cur_total, max_total, batt_count, need_count
+end
+
+local function replenish_player_forces(ctx, max_passes, include_garrisons)
+    local before_cur, before_max, batt_count = sum_battalion_soldiers(ctx)
+    local passes = max_passes or 1
+    local after_cur, after_max = before_cur, before_max
+
+    for _ = 1, passes do
+        for _, ci in ipairs(ctx.cities) do
+            local c = ci.actor
+            if is_valid(c) then
+                pcall(function() c["Reinforcements Army"](c) end)
+                if include_garrisons then
+                    pcall(function() c["Reinforcements Garrison"](c) end)
+                    pcall(function() c["Reinforcements Wound Garrison"](c) end)
+                end
+            end
+        end
+
+        if ctx.pc and is_valid(ctx.pc) then
+            local batts = get_uprop(ctx.pc, "PlayerBattalions")
+            if batts then
+                array_foreach(batts, function(_, elem)
+                    local batt = elem_get(elem)
+                    if batt and is_valid(batt) and not is_cdo(batt) then
+                        local cur = to_num(get_uprop(batt, "SoldiersCurrentCount"), 0)
+                        local mx = to_num(get_uprop(batt, "SoldiersMaxCount"), 0)
+                        if cur < mx then
+                            pcall(function() batt["Update Field Reinforcements"](batt) end)
+                            pcall(function() batt["Update Wounds"](batt) end)
+                        end
+                        pcall(function() batt:UpdateWidget() end)
+                    end
+                end)
+            end
+        end
+
+        local cur_now, max_now, _, need_now = sum_battalion_soldiers(ctx)
+        after_cur, after_max = cur_now, max_now
+        if need_now == 0 then break end
+    end
+
+    refresh_hud(ctx)
+    return before_cur, after_cur, after_max, batt_count
+end
+
+local function apply_fast_replenish_toggle(ctx, now)
+    if toggles.fastReplenish then
+        local needs_field = false
+        if ctx.pc and is_valid(ctx.pc) then
+            local batts = get_uprop(ctx.pc, "PlayerBattalions")
+            if batts then
+                array_foreach(batts, function(_, elem)
+                    local batt = elem_get(elem)
+                    if batt and is_valid(batt) and not is_cdo(batt) then
+                        local key = safe_fullname(batt)
+                        local entry = battalion_baselines[key]
+                        if entry == nil then
+                            local base_rTime = to_num(get_uprop(batt, "ReinforcementsTimeLogistic"), 0.045)
+                            local base_wTime = to_num(get_uprop(batt, "WoundsTimeFortitude"), 0.045)
+                            local rs_out, ws_out = {}, {}
+                            local ok_rs = pcall(function() batt["Get Reinforcements Scale"](batt, rs_out) end)
+                            local ok_ws = pcall(function() batt["Get Wounds Scale"](batt, ws_out) end)
+                            local base_rScale = ok_rs and to_num(rs_out.Scale, 1.0) or 1.0
+                            local base_wScale = ok_ws and to_num(ws_out.Scale, 1.0) or 1.0
+                            local r_level = 1
+                            if base_rTime > 0.0001 and base_rScale < 0.999 then
+                                r_level = math.max(1, math.min(20, math.floor(((1.0 - base_rScale) / math.max(base_rTime, 0.001)) + 0.5)))
+                            end
+                            local w_level = 1
+                            if base_wTime > 0.0001 and base_wScale < 0.999 then
+                                w_level = math.max(1, math.min(20, math.floor(((1.0 - base_wScale) / math.max(base_wTime, 0.001)) + 0.5)))
+                            end
+                            entry = {
+                                ref = batt,
+                                reinforceTime = base_rTime,
+                                woundsTime = base_wTime,
+                                convoyDelay = get_uprop(batt, "SupplyConvoyDelay"),
+                                targetRTime = 0.95 / r_level,
+                                targetWTime = 0.95 / w_level,
+                            }
+                            battalion_baselines[key] = entry
+                        end
+                        local rt = to_num(get_uprop(batt, "ReinforcementsTimeLogistic"), nil)
+                        if rt ~= nil and math.abs(rt - entry.targetRTime) > 0.005 then
+                            set_uprop(batt, "ReinforcementsTimeLogistic", entry.targetRTime)
+                        end
+                        local wt = to_num(get_uprop(batt, "WoundsTimeFortitude"), nil)
+                        if wt ~= nil and math.abs(wt - entry.targetWTime) > 0.005 then
+                            set_uprop(batt, "WoundsTimeFortitude", entry.targetWTime)
+                        end
+                        local cd = to_num(get_uprop(batt, "SupplyConvoyDelay"), nil)
+                        if cd ~= nil and math.abs(cd - 5.0) > 0.1 then
+                            set_uprop(batt, "SupplyConvoyDelay", 5.0)
+                        end
+                        local nc = to_num(get_uprop(batt, "NextSupplyConvoyTime"), nil)
+                        if nc ~= nil and nc > 0.1 then
+                            set_uprop(batt, "NextSupplyConvoyTime", 0.0)
+                        end
+                        if to_num(get_uprop(batt, "SoldiersCurrentCount"), 0) < to_num(get_uprop(batt, "SoldiersMaxCount"), 0) then
+                            needs_field = true
+                        end
+                    end
+                end)
+            end
+        end
+        local do_garrisons = (now - last_garrison_replenish) >= 10
+        if needs_field or do_garrisons then
+            if do_garrisons then last_garrison_replenish = now end
+            replenish_player_forces(ctx, needs_field and 3 or 1, do_garrisons)
+        end
+    elseif next(battalion_baselines) ~= nil then
+        for _, saved in pairs(battalion_baselines) do
+            local batt = saved.ref
+            if is_valid(batt) and not is_cdo(batt) then
+                if saved.reinforceTime ~= nil then set_uprop(batt, "ReinforcementsTimeLogistic", saved.reinforceTime) end
+                if saved.woundsTime ~= nil then set_uprop(batt, "WoundsTimeFortitude", saved.woundsTime) end
+                if saved.convoyDelay ~= nil then set_uprop(batt, "SupplyConvoyDelay", saved.convoyDelay) end
+            end
+        end
+        battalion_baselines = {}
+    end
+end
+
 local function apply_toggles(ctx, now)
     if not ctx.gi or not is_valid(ctx.gi) then return end
 
@@ -1330,6 +1477,7 @@ local function apply_toggles(ctx, now)
     if not ctx.in_global_map then
         research_widget_baselines = {}
         law_widget_baselines = {}
+        battalion_baselines = {}
         completed_law_guard = {}
         last_gi_law_sync_ps_len = -1
         baselines.researchWidgetsUnlocked = false
@@ -1339,6 +1487,7 @@ local function apply_toggles(ctx, now)
 
     apply_research_unlock_toggle(ctx, now or os.time())
     apply_law_unlock_toggle(ctx, now or os.time())
+    apply_fast_replenish_toggle(ctx, now or os.time())
 
     if ctx.ps and is_valid(ctx.ps) then
         if toggles.minPolitic then
@@ -1892,6 +2041,238 @@ local function build_diagnostics_text(ctx)
         out[#out + 1] = "  TCR_Widget_Laws_C: none found"
     end
 
+    out[#out + 1] = "## Research & Troop Replenishment Internals"
+    out[#out + 1] = "  -- Research Unlock --"
+    if ctx.gs and is_valid(ctx.gs) then dump_fn_props(ctx.gs, "AddResearch") end
+    if ctx.hud and is_valid(ctx.hud) then
+        dump_fn_props(ctx.hud, "UnlockResearches")
+        dump_fn_props(ctx.hud, "ReceiveReserches")
+        dump_fn_props(ctx.hud, "ResearchCompletedFromQueue")
+    end
+    if ctx.gi and is_valid(ctx.gi) then dump_fn_props(ctx.gi, "AddResearcheData") end
+
+    local rhud = nil
+    local ok_rh, rhs = pcall(FindAllOf, "TCR_WidgetResearchHUD_C")
+    if ok_rh and rhs then
+        for _, r in ipairs(rhs) do
+            if is_live_widget(r) then rhud = r; break end
+        end
+    end
+    if not rhud then rhud = find_live_first("TCR_WidgetResearchHUD_C") end
+    if rhud and is_valid(rhud) then
+        out[#out + 1] = "  ResearchHUD: " .. safe_fullname(rhud)
+        local seen_rf = {}
+        local ok_cls, cls = pcall(function() return rhud:GetClass() end)
+        if ok_cls and cls and is_valid(cls) then
+            local cur, d = cls, 0
+            while cur and d < 3 do
+                pcall(function()
+                    cur:ForEachFunction(function(fn)
+                        local fnn = safe_name(fn)
+                        local fl = string.lower(fnn)
+                        if (fl:find("research", 1, true) or fl:find("update", 1, true) or fl:find("unlock", 1, true)) and not seen_rf[fnn] then
+                            seen_rf[fnn] = true
+                            dump_fn_props(rhud, fnn)
+                        end
+                    end)
+                end)
+                local okn, nxt = pcall(function() return cur:GetSuperStruct() end)
+                if not okn or not nxt or not is_valid(nxt) then break end
+                cur = nxt; d = d + 1
+            end
+        end
+    else
+        out[#out + 1] = "  ResearchHUD: not found"
+    end
+
+    local fstructs = ctx.player_faction_structs or {}
+    out[#out + 1] = "  player_faction_structs count=" .. tostring(#fstructs)
+    for i, entry in ipairs(fstructs) do
+        local rc = get_sfield(entry.ref, "researchescomplete")
+        local rlen = rc and get_array_len(rc) or -1
+        local sample = {}
+        if rc then
+            array_foreach(rc, function(idx, elem)
+                if idx > 8 then return true end
+                sample[#sample + 1] = to_str(elem_get(elem))
+            end)
+        end
+        out[#out + 1] = string.format("    [%d] %s ResearchesComplete(%d): %s", i, tostring(entry.tag), rlen, table.concat(sample, ", "))
+    end
+
+    local ok_rw, rws = pcall(FindAllOf, "TCR_WidgetResearchElement_C")
+    if ok_rw and rws then
+        for _, w in ipairs(rws) do
+            if is_live_widget(w) then
+                local rprops = {}
+                local ok_cls, cls = pcall(function() return w:GetClass() end)
+                if ok_cls and cls and is_valid(cls) then
+                    pcall(function()
+                        cls:ForEachProperty(function(p)
+                            local pn = safe_name(p)
+                            local pl = string.lower(pn)
+                            if pl:find("research", 1, true) or pl:find("lock", 1, true) or pl:find("year", 1, true)
+                                or pl:find("complete", 1, true) or pl:find("enable", 1, true) or pl:find("block", 1, true) or pl:find("force", 1, true) then
+                                local pt = ""
+                                pcall(function() pt = safe_name(p:GetClass()) end)
+                                local pv = get_uprop(w, pn)
+                                rprops[#rprops + 1] = pn .. "[" .. pt .. "]=" .. to_str(pv)
+                            end
+                        end)
+                    end)
+                end
+                out[#out + 1] = "  LiveResearchElem(" .. safe_name(w) .. "): " .. table.concat(rprops, ", ")
+                dump_fn_props(w, "UpdateResearch")
+                break
+            end
+        end
+    end
+
+    out[#out + 1] = "  -- Troop Replenishment --"
+    if #ctx.cities > 0 and is_valid(ctx.cities[1].actor) then
+        local c0 = ctx.cities[1].actor
+        dump_fn_props(c0, "Reinforcements Army")
+        dump_fn_props(c0, "Reinforcements Garrison")
+        dump_fn_props(c0, "Reinforcements Wound Garrison")
+        dump_fn_props(c0, "Get Army Reinforcements Scale")
+        dump_fn_props(c0, "Get Reinforce Unit")
+    end
+    if ctx.pc and is_valid(ctx.pc) then
+        dump_fn_props(ctx.pc, "Supply Player Army")
+        dump_fn_props(ctx.pc, "Get Wound Bonus")
+        local batts = get_uprop(ctx.pc, "PlayerBattalions")
+        local b0 = nil
+        if batts then
+            array_foreach(batts, function(_, elem)
+                local b = elem_get(elem)
+                if b and is_valid(b) and not is_cdo(b) then b0 = b; return true end
+            end)
+        end
+        if b0 then
+            local bcls_ok, bcls = pcall(function() return b0:GetClass() end)
+            out[#out + 1] = "  Battalion[1] class=" .. (bcls_ok and safe_name(bcls) or "?") .. " name=" .. safe_name(b0)
+            local bprops, bfuncs = {}, {}
+            local seen_bp, seen_bf = {}, {}
+            local cur, d = (bcls_ok and bcls or nil), 0
+            while cur and d < 3 do
+                pcall(function()
+                    cur:ForEachProperty(function(p)
+                        local pn = safe_name(p)
+                        local pl = string.lower(pn)
+                        if not seen_bp[pn] and (pl:find("reinforce", 1, true) or pl:find("heal", 1, true) or pl:find("wound", 1, true)
+                            or pl:find("soldier", 1, true) or pl:find("squad", 1, true) or pl:find("supply", 1, true)
+                            or pl:find("time", 1, true) or pl:find("reserve", 1, true) or pl:find("replenish", 1, true)
+                            or pl:find("scale", 1, true) or pl:find("army", 1, true) or pl:find("batt", 1, true)
+                            or pl:find("hp", 1, true) or pl:find("man", 1, true)) then
+                            seen_bp[pn] = true
+                            local pt = ""
+                            pcall(function() pt = safe_name(p:GetClass()) end)
+                            local val = get_uprop(b0, pn)
+                            local vs = pt
+                            if pt == "ArrayProperty" then
+                                vs = "len=" .. tostring(arr_len_safe(val))
+                            elseif pt == "IntProperty" or pt == "FloatProperty" or pt == "BoolProperty" or pt == "NameProperty" or pt == "StrProperty" then
+                                vs = to_str(val)
+                            end
+                            bprops[#bprops + 1] = pn .. "[" .. pt .. "]=" .. vs
+                        end
+                    end)
+                end)
+                pcall(function()
+                    cur:ForEachFunction(function(fn)
+                        local fnn = safe_name(fn)
+                        local fl = string.lower(fnn)
+                        if not seen_bf[fnn] and (fl:find("reinforce", 1, true) or fl:find("heal", 1, true) or fl:find("wound", 1, true)
+                            or fl:find("supply", 1, true) or fl:find("restore", 1, true) or fl:find("replenish", 1, true)
+                            or fl:find("soldier", 1, true) or fl:find("squad", 1, true) or fl:find("add", 1, true)) then
+                            seen_bf[fnn] = true
+                            bfuncs[#bfuncs + 1] = fnn
+                        end
+                    end)
+                end)
+                local okn, nxt = pcall(function() return cur:GetSuperStruct() end)
+                if not okn or not nxt or not is_valid(nxt) then break end
+                cur = nxt; d = d + 1
+            end
+            out[#out + 1] = "  Battalion[1] props: " .. (#bprops > 0 and table.concat(bprops, ", ") or "(none)")
+            for _, fnn in ipairs(bfuncs) do dump_fn_props(b0, fnn) end
+
+            -- Own Blueprint properties & functions (depth 0 only)
+            if bcls_ok and bcls and is_valid(bcls) then
+                local own_p, own_f = {}, {}
+                pcall(function()
+                    bcls:ForEachProperty(function(p)
+                        local pn = safe_name(p)
+                        if pn ~= "UberGraphFrame" and pn ~= "DefaultSceneRoot" then
+                            local pt = ""
+                            pcall(function() pt = safe_name(p:GetClass()) end)
+                            local val = get_uprop(b0, pn)
+                            local vs = pt
+                            if pt == "ArrayProperty" then vs = "len=" .. tostring(arr_len_safe(val))
+                            elseif pt == "IntProperty" or pt == "FloatProperty" or pt == "BoolProperty" or pt == "NameProperty" or pt == "StrProperty" then vs = to_str(val) end
+                            own_p[#own_p + 1] = pn .. "[" .. pt .. "]=" .. vs
+                        end
+                    end)
+                end)
+                pcall(function()
+                    bcls:ForEachFunction(function(fn)
+                        local fnn = safe_name(fn)
+                        if not fnn:match("^ExecuteUbergraph_") and not fnn:match("^Receive") and not fnn:match("^K2_")
+                            and not fnn:match("^OnRep_") and not fnn:match("__DelegateSignature$") then
+                            own_f[#own_f + 1] = fnn
+                        end
+                    end)
+                end)
+                out[#out + 1] = "  Battalion[1] OWN props(" .. tostring(#own_p) .. "): " .. table.concat(own_p, ", ")
+                out[#out + 1] = "  Battalion[1] OWN funcs(" .. tostring(#own_f) .. "): " .. table.concat(own_f, ", ")
+            end
+
+            -- Summary across up to 6 player battalions
+            out[#out + 1] = "  -- PlayerBattalions Snapshot --"
+            local b_idx = 0
+            array_foreach(batts, function(_, elem)
+                local b = elem_get(elem)
+                if b and is_valid(b) and not is_cdo(b) and b_idx < 6 then
+                    b_idx = b_idx + 1
+                    local rs_out, ws_out = {}, {}
+                    local ok_rs = pcall(function() b["Get Reinforcements Scale"](b, rs_out) end)
+                    local ok_ws = pcall(function() b["Get Wounds Scale"](b, ws_out) end)
+                    local rs_s = ok_rs and to_str(rs_out.Scale) or "err"
+                    local ws_s = ok_ws and to_str(ws_out.Scale) or "err"
+                    out[#out + 1] = string.format("    B[%d] %s soldiers=%s/%s rTime=%s wTime=%s convoyDelay=%s nextConvoy=%s unitH=%s timerInt=%s rScale=%s wScale=%s",
+                        b_idx, safe_name(b),
+                        to_str(get_uprop(b, "SoldiersCurrentCount")),
+                        to_str(get_uprop(b, "SoldiersMaxCount")),
+                        to_str(get_uprop(b, "ReinforcementsTimeLogistic")),
+                        to_str(get_uprop(b, "WoundsTimeFortitude")),
+                        to_str(get_uprop(b, "SupplyConvoyDelay")),
+                        to_str(get_uprop(b, "NextSupplyConvoyTime")),
+                        to_str(get_uprop(b, "UnitTimeInHours")),
+                        to_str(get_uprop(b, "TimerInt")),
+                        rs_s, ws_s)
+                end
+            end)
+        else
+            out[#out + 1] = "  Battalion[1]: none found"
+        end
+    end
+
+    out[#out + 1] = "  -- City Reinforce Links --"
+    for i = 1, math.min(#ctx.cities, 6) do
+        local ci = ctx.cities[i]
+        if is_valid(ci.actor) then
+            local cu = get_uprop(ci.actor, "CityUnit")
+            local ru = get_uprop(ci.actor, "ReinforceUnit")
+            local fu = get_uprop(ci.actor, "FieldUnits")
+            out[#out + 1] = string.format("    C[%d] %s reservists=%s CityUnit=%s ReinforceUnit=%s FieldUnits=%d",
+                i, ci.displayName,
+                to_str(get_uprop(ci.actor, "ReservistsCount")),
+                (cu and is_valid(cu)) and safe_name(cu) or "nil",
+                (ru and is_valid(ru)) and safe_name(ru) or "nil",
+                arr_len_safe(fu))
+        end
+    end
+
     -- Keep diagnostics clean without listing 227 UI element widgets
     return table.concat(out, "\n") .. "\n"
 end
@@ -1934,26 +2315,95 @@ local function execute_command(ctx, cmd)
         if ctx.player_faction == "" then return "Player faction not detected." end
         local ok, widgets = pcall(FindAllOf, "TCR_WidgetResearchElement_C")
         if not ok or not widgets then return "Research tree widgets not found (open Research screen once first)." end
-        local seen = {}
-        local unlocked = 0
-        local fac_fn = make_fname(ctx.player_faction)
-        for _, w in ipairs(widgets) do
-            if is_valid(w) and not is_cdo(w) then
-                local rname = to_str(get_uprop(w, "Research Name"))
-                if rname ~= "" and rname ~= "None" and not seen[rname] then
-                    seen[rname] = true
-                    if pcall(function() ctx.gs:AddResearch(fac_fn, make_fname(rname)) end) then
-                        unlocked = unlocked + 1
+
+        local live_widgets = {}
+        local seen_tech = {}
+        local ordered_techs = {}
+        local function add_tech(name)
+            local nm = tostring(name or "")
+            local nl = string.lower(nm)
+            if nm ~= "" and nl ~= "none" and not seen_tech[nl] then
+                seen_tech[nl] = true
+                ordered_techs[#ordered_techs + 1] = nm
+            end
+        end
+
+        local fstructs = ctx.player_faction_structs or {}
+        local existing_set = {}
+        for _, entry in ipairs(fstructs) do
+            local rc = get_sfield(entry.ref, "researchescomplete")
+            if rc then
+                array_foreach(rc, function(_, elem)
+                    local nm = to_str(elem_get(elem))
+                    local nl = string.lower(nm)
+                    if nm ~= "" and nl ~= "none" then
+                        existing_set[nl] = true
+                        add_tech(nm)
                     end
+                end)
+            end
+        end
+
+        local added_from_ui = 0
+        for _, w in ipairs(widgets) do
+            if is_live_widget(w) then
+                live_widgets[#live_widgets + 1] = w
+                local rname = to_str(get_uprop(w, "Research Name"))
+                if rname ~= "" and string.lower(rname) ~= "none" and not seen_tech[string.lower(rname)] then
+                    added_from_ui = added_from_ui + 1
+                    add_tech(rname)
                 end
             end
         end
-        for _, w in ipairs(widgets) do
-            if is_valid(w) and not is_cdo(w) then
-                pcall(function() w:UpdateResearch() end)
+
+        local merged_fnames = {}
+        for _, nm in ipairs(ordered_techs) do
+            merged_fnames[#merged_fnames + 1] = make_fname(nm)
+        end
+
+        local direct_ok = #fstructs > 0
+        for _, entry in ipairs(fstructs) do
+            local ok_w = pcall(function() entry.ref[F_RESEARCHES_COMPLETE] = merged_fnames end)
+            if not ok_w then
+                set_sfield(entry.ref, "researchescomplete", merged_fnames)
+            end
+            local rc = get_sfield(entry.ref, "researchescomplete")
+            if not rc or get_array_len(rc) < #merged_fnames then
+                direct_ok = false
             end
         end
-        return string.format("Unlocked %d tech(s) for %s only (AI unaffected).", unlocked, ctx.player_faction)
+
+        local fac_fn = make_fname(ctx.player_faction)
+        for _, nm in ipairs(ordered_techs) do
+            if not existing_set[string.lower(nm)] then
+                local fn_r = make_fname(nm)
+                if not direct_ok then
+                    pcall(function() ctx.gs:AddResearch(fac_fn, fn_r) end)
+                end
+                if ctx.gi and is_valid(ctx.gi) then
+                    pcall(function() ctx.gi:AddResearcheData(fn_r) end)
+                end
+            end
+        end
+
+        for _, w in ipairs(live_widgets) do
+            pcall(function() w:UpdateResearch() end)
+            if toggles.unlockResearchYear then
+                set_uprop(w, "Year", 0)
+                set_uprop(w, "Blocked", false)
+                set_uprop(w, "bForceUnlocked", true)
+            end
+        end
+
+        local counts = {}
+        for _, entry in ipairs(fstructs) do
+            local rc = get_sfield(entry.ref, "researchescomplete")
+            counts[#counts + 1] = tostring(entry.tag) .. "=" .. tostring(rc and get_array_len(rc) or -1)
+        end
+        local msg = string.format("Unlocked +%d tech(s) for %s (ResearchesComplete: %s; AI unaffected).",
+            added_from_ui, ctx.player_faction, (#counts > 0 and table.concat(counts, ", ") or "none"))
+        enqueue_log(msg)
+        return msg
     end
 
     if action == "finish_all_timers" then
@@ -2273,6 +2723,26 @@ local function execute_command(ctx, cmd)
         end
         if boost == "add_reservists" then refresh_hud(ctx) end
         return string.format("Applied '%s' to %d city/cities.", boost, touched)
+    end
+
+    if action == "replenish_armies" then
+        if not ctx.pc or not is_valid(ctx.pc) then return "PlayerController not available." end
+        local before_c, _, _, batt_cnt = replenish_player_forces(ctx, 25, true)
+        local batts = get_uprop(ctx.pc, "PlayerBattalions")
+        if batts then
+            array_foreach(batts, function(_, elem)
+                local batt = elem_get(elem)
+                if batt and is_valid(batt) and not is_cdo(batt) then
+                    pcall(function() ctx.pc["Supply Player Army"](ctx.pc, batt) end)
+                    pcall(function() batt:UpdateWidget() end)
+                end
+            end)
+        end
+        local after_c, max_c = sum_battalion_soldiers(ctx)
+        local msg = string.format("Replenished %d battalion(s): %d -> %d / %d soldiers (+%d).",
+            batt_cnt, before_c, after_c, max_c, after_c - before_c)
+        enqueue_log(msg)
+        return msg
     end
 
     if action == "resupply_armies" then

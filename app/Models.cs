@@ -88,6 +88,7 @@ public sealed class ToggleConfig
     [JsonPropertyName("weakEnemies")] public bool WeakEnemies { get; set; }
     [JsonPropertyName("unlockResearchYear")] public bool UnlockResearchYear { get; set; }
     [JsonPropertyName("unlockWarLaws")] public bool UnlockWarLaws { get; set; }
+    [JsonPropertyName("fastReplenish")] public bool FastReplenish { get; set; }
 }
 
 public sealed class CommandPacket

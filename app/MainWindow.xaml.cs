@@ -83,6 +83,7 @@ public partial class MainWindow : Window
         ChkWeakEnemy.IsChecked = _toggles.WeakEnemies;
         ChkUnlockResearchYear.IsChecked = _toggles.UnlockResearchYear;
         ChkUnlockWarLaws.IsChecked = _toggles.UnlockWarLaws;
+        ChkFastReplenish.IsChecked = _toggles.FastReplenish;
 
         ResCategoryBox.ItemsSource = new List<string> { "All Categories" };
         ResCategoryBox.SelectedIndex = 0;
@@ -519,6 +520,7 @@ public partial class MainWindow : Window
         _toggles.WeakEnemies = ChkWeakEnemy.IsChecked == true;
         _toggles.UnlockResearchYear = ChkUnlockResearchYear.IsChecked == true;
         _toggles.UnlockWarLaws = ChkUnlockWarLaws.IsChecked == true;
+        _toggles.FastReplenish = ChkFastReplenish.IsChecked == true;
         _ipc.SaveToggles(_toggles);
         SetFooter("Live toggles saved & pushed to game.");
     }
@@ -707,6 +709,12 @@ public partial class MainWindow : Window
             Amount = amt
         });
         SetFooter($"Sending city boost: {boost}...");
+    }
+
+    private void ReplenishArmies_Click(object sender, RoutedEventArgs e)
+    {
+        _ipc.SendCommand(new CommandPacket { Action = "replenish_armies" });
+        SetFooter("Replenishing player armies & garrisons...");
     }
 
     private void ResupplyBtn_Click(object sender, RoutedEventArgs e)

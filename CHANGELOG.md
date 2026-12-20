@@ -2,6 +2,15 @@
 
 All notable changes to **TCR Live Cheat Menu (`TCRLiveCheat`)** are documented in this file.
 
+## [1.0.4] - 2026-12-19
+
+### Fixed
+- **`Unlock Entire Research Tree Now (Player Only)`:** Fixed `GI.SavedGlobalWorld.Factions` vs. `PC.GlobalMapWorld.Factions` `ResearchesComplete` desync, filtered to live (`/Engine/Transient`) research widgets, called `GI:AddResearcheData`, prevented duplicate `GS:AddResearch` entries, and preserved `unlockResearchYear` overrides so cards never re-lock.
+
+### Added
+- **Fast / Instant Troop Replenishment (Player Only):** Added **`Replenish Armies & Garrisons Now`** (25-pass burst across `TCR_City_C:Reinforcements Army/Garrison/Wound Garrison`, `BoS_GlobalMapPawn_C:Update Field Reinforcements/Update Wounds/UpdateWidget`, and `Supply Player Army`) and **`Fast Troop Replenish & Heal (Player Only)`** toggle (auto-computes each general's Logistic/Fortitude level for a safe `+0.05` / 20× speed scale without going negative, sets `SupplyConvoyDelay = 5.0` & `NextSupplyConvoyTime = 0.0`, restores originals when toggled off).
+- **UE4 Modding Reference:** Added `docs/UE4_MODDING_NOTES.md` documenting all verified UE 4.27.2 classes, `UFunction` signatures, GUID-suffixed Blueprint struct fields, formulas, and zero-lag UE4SS patterns for *Total Conflict: Resistance* (v86).
+
 ## [1.0.3] - 2026-12-19
 
 ### Fixed
